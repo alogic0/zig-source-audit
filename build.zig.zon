@@ -1,0 +1,12 @@
+.{
+    .name = .source_audit,
+    .version = "0.1.0",
+    .fingerprint = 0x0b10244658fba515,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",                   "build.zig.zon",          ".zigversion",   "src",       "tests/package/build.zig",
+        "tests/package/build.zig.zon", "tests/package/main.zig", "tests/cli.zig", "README.md", "DESIGN.md",
+        "NOTICE",                      "LICENSE",
+    },
+}

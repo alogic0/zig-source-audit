@@ -1,0 +1,38 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        optimize: [Debug, ReleaseSafe]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read compiler pin
+        id: zig-version
+        run: echo "version=$(cat .zigversion)" >> "$GITHUB_OUTPUT"
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ steps.zig-version.outputs.version }}
+          cache-key: source-audit-${{ matrix.optimize }}
+      - name: Verify compiler and formatting
+        run: |
+          test "$(zig version)" = "$(cat .zigversion)"
+          zig fmt --check build.zig build.zig.zon src tests
+      - name: Run provider and actual CLI tests
+        run: zig build test check -Doptimize=${{ matrix.optimize }} --summary all
+      - name: Check independent package caller
+        working-directory: tests/package
+        run: zig build test -Doptimize=${{ matrix.optimize }} --summary all
