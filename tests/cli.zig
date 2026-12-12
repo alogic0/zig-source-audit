@@ -106,3 +106,45 @@ test "CLI rejects an admitted oversized file without a partial report" {
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, result.term);
     try std.testing.expectEqualStrings("", result.stdout);
 }
+
+test "CLI checks exact permissions, stale exceptions, cycle policy and invalid bindings" {
+    var temp = std.testing.tmpDir(.{});
+    defer temp.cleanup();
+    try temp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "const dep = @import(\"widget\");" });
+    try temp.dir.writeFile(io, .{ .sub_path = "b.zig", .data = "const a = @import(\"a.zig\");" });
+    var buffer: [4096]u8 = undefined;
+    const root = buffer[0..try temp.dir.realPath(io, &buffer)];
+    const path = try std.fs.path.join(a, &.{ root, "policy.json" });
+    defer a.free(path);
+    const head =
+        \\{"rules":[],"imports":{"modules":[{"name":"widget","path":"b.zig"}]},
+        \\ "architecture":{"domains":[{"name":"alpha","root":"a.zig"},{"name":"beta","root":"b.zig"}],
+    ;
+    const allowed =
+        \\"permissions":[{"source":"a.zig","target":"b.zig"},{"source":"b.zig","target":"a.zig","exception":"temporary"}]}}
+    ;
+    for ([_]struct { config: []const u8, status: u8, expected: []const u8 }{
+        .{ .config = head ++ allowed, .status = 0, .expected = "temporary" },
+        .{ .config = head ++ "\"forbid_cycles\":true," ++ allowed, .status = 1, .expected = "witness" },
+        .{ .config = head ++ "\"permissions\":[]}}", .status = 1, .expected = "unapproved_import" },
+        .{ .config = head ++ "\"permissions\":[{\"source\":\"old.zig\",\"target\":\"b.zig\",\"exception\":\"old\"}]}}", .status = 1, .expected = "stale_exception" },
+        .{ .config = "{\"rules\":[],\"imports\":{\"modules\":[{\"name\":\"widget\",\"path\":\"missing.zig\"}]}}", .status = 2, .expected = "MissingModuleTarget" },
+    }) |case| {
+        try temp.dir.writeFile(io, .{ .sub_path = "policy.json", .data = case.config });
+        const result = try std.process.run(a, io, .{ .argv = &.{ options.cli, "--root", root, "--rules", path, "--json" } });
+        defer a.free(result.stdout);
+        defer a.free(result.stderr);
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = case.status }, result.term);
+        if (case.status == 2) {
+            try std.testing.expectEqualStrings("", result.stdout);
+            try std.testing.expect(std.mem.indexOf(u8, result.stderr, case.expected) != null);
+        } else {
+            const parsed = try std.json.parseFromSlice(std.json.Value, a, result.stdout, .{});
+            defer parsed.deinit();
+            const value = parsed.value.object.get("architecture").?.object;
+            try std.testing.expectEqual(case.status != 0, value.get("failed").?.bool);
+            try std.testing.expectEqual(2, value.get("cycles").?.array.items[0].object.get("witness").?.array.items.len);
+            try std.testing.expect(std.mem.indexOf(u8, result.stdout, case.expected) != null);
+        }
+    }
+}

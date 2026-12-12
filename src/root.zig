@@ -4,6 +4,7 @@ pub const structure = @import("structure_metrics.zig");
 pub const imports = @import("import_graph.zig");
 pub const readability = @import("source_readability.zig");
 pub const boundaries = @import("boundaries.zig");
+pub const architecture = @import("architecture.zig");
 pub const Input = struct { path: []const u8, text: []const u8 };
 pub const File = struct {
     path: []const u8,
@@ -27,11 +28,23 @@ pub const Report = struct {
     pub fn check(self: *Report, rules: []const boundaries.Rule) ![]const boundaries.Violation {
         return boundaries.checkGraph(self.arena.allocator(), self.graph, rules);
     }
+
+    /// Group resolved file edges and check direct cross-domain permissions.
+    /// Returned data lives until deinit, independent of the policy's lifetime.
+    pub fn checkArchitecture(self: *Report, policy: architecture.Policy) !architecture.Result {
+        return architecture.evaluate(self.arena.allocator(), self.graph, policy);
+    }
 };
 
 /// The report owns copied paths, source-derived names and all graph data.
 /// Invalid syntax is recorded per file; allocation/path/duplicate errors fail.
 pub fn analyze(parent: std.mem.Allocator, input: []const Input) !Report {
+    return analyzeWithConfig(parent, input, .{});
+}
+
+/// Resolve named imports through caller-supplied bindings. The report retains
+/// no references to the configuration after construction.
+pub fn analyzeWithConfig(parent: std.mem.Allocator, input: []const Input, config: imports.Options) !Report {
     const arena = try parent.create(std.heap.ArenaAllocator);
     arena.* = .init(parent);
     errdefer {
@@ -54,7 +67,7 @@ pub fn analyze(parent: std.mem.Allocator, input: []const Input) !Report {
         file.* = .{ .path = path, .bytes = entry.text.len, .structure = measured, .readability = readability.inspect(text) };
         source.* = .{ .path = path, .text = "", .imports = if (measured) |m| m.imports else &.{} };
     }
-    return .{ .arena = arena, .files = files, .graph = try imports.inspect(a, sources), .syntax_errors = syntax_errors };
+    return .{ .arena = arena, .files = files, .graph = try imports.inspectWithOptions(a, sources, config), .syntax_errors = syntax_errors };
 }
 
 pub fn validPath(path: []const u8) bool {

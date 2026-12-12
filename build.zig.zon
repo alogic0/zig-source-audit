@@ -1,6 +1,6 @@
 .{
     .name = .source_audit,
-    .version = "0.1.1",
+    .version = "0.2.0",
     .fingerprint = 0x0b10244658fba515,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{},

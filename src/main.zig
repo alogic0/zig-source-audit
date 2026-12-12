@@ -4,7 +4,12 @@ const ignored = [_][]const u8{ ".git", ".zig-cache", "zig-cache", "zig-pkg", "zi
 const max_files = 100_000;
 const max_file_bytes = 16 * 1024 * 1024;
 const max_total_bytes = 256 * 1024 * 1024;
-const RuleFile = struct { schema_version: u32 = 1, rules: []const audit.boundaries.Rule };
+const RuleFile = struct {
+    schema_version: u32 = 1,
+    rules: []const audit.boundaries.Rule,
+    imports: audit.imports.Options = .{},
+    architecture: ?audit.architecture.Policy = null,
+};
 
 pub fn main(init: std.process.Init) void {
     run(init) catch |err| {
@@ -57,7 +62,8 @@ fn run(init: std.process.Init) !void {
             try output.interface.writeAll(
                 "Usage: zig-source-audit [--root DIRECTORY] [--include RELATIVE_PATH] [--exclude RELATIVE_PATH] [--rules FILE.json] [--json]\n" ++
                     "Repeat includes/excludes to select source paths. Defaults to all Zig files, skipping vendor, dependency/build caches and symlinks.\n" ++
-                    "Metrics advise; syntax errors and configured boundary violations exit 1. Usage/IO/admission failures exit 2.\n",
+                    "Rule files can declare module bindings, domain roots and direct import permissions.\n" ++
+                    "Syntax errors and configured policy violations exit 1. Usage/IO/admission failures exit 2.\n",
             );
             try output.interface.flush();
             return;
@@ -117,13 +123,14 @@ fn run(init: std.process.Init) !void {
         }
     }.less);
     // The owned library report has an independent lifetime from IO/argv buffers.
-    var report = try audit.analyze(init.gpa, sources.items);
+    var report = try audit.analyzeWithConfig(init.gpa, sources.items, rule_file.imports);
     defer report.deinit();
     const violations = try report.check(rule_file.rules);
+    const architecture = if (rule_file.architecture) |policy| try report.checkArchitecture(policy) else null;
     var buffer: [4096]u8 = undefined;
     var output = std.Io.File.stdout().writer(io, &buffer);
     if (json) {
-        const encoded = try std.json.Stringify.valueAlloc(a, .{
+        const fields = .{
             .schema_version = @as(u32, 1),
             .compiler = @import("builtin").zig_version_string,
             .files = report.files,
@@ -131,8 +138,19 @@ fn run(init: std.process.Init) !void {
             .cycles = report.graph.cycles,
             .syntax_errors = report.syntax_errors,
             .violations = violations,
-        }, .{ .whitespace = .indent_2 });
-        try output.interface.print("{s}\n", .{encoded});
+        };
+        var stream: std.json.Stringify = .{ .writer = &output.interface, .options = .{ .whitespace = .indent_2 } };
+        try stream.beginObject();
+        inline for (@typeInfo(@TypeOf(fields)).@"struct".field_names) |name| {
+            try stream.objectField(name);
+            try stream.write(@field(fields, name));
+        }
+        if (architecture) |result| {
+            try stream.objectField("architecture");
+            try stream.write(result);
+        }
+        try stream.endObject();
+        try output.interface.writeByte('\n');
     } else {
         var functions: usize = 0;
         var unresolved: usize = 0;
@@ -150,11 +168,30 @@ fn run(init: std.process.Init) !void {
         for (violations) |violation| {
             try output.interface.print("Boundary {s}: {s}\n", .{ violation.rule, try std.mem.join(a, " -> ", violation.chain) });
         }
+        if (architecture) |result| try printArchitecture(&output.interface, result);
         try output.interface.print("Metrics are advisory. Syntax errors: {d}; boundary violations: {d}.\n", .{ report.syntax_errors, violations.len });
     }
     try output.interface.flush();
-    if (report.syntax_errors != 0 or violations.len != 0) {
+    if (report.syntax_errors != 0 or violations.len != 0 or (architecture != null and architecture.?.failed)) {
         report.deinit();
         std.process.exit(1);
+    }
+}
+
+fn printArchitecture(out: *std.Io.Writer, result: audit.architecture.Result) !void {
+    try out.print("Architecture {s} (domains={d}, cyclic groups={d}, approved imports={d}, exceptions={d})\n", .{
+        if (result.failed) "failed" else "passed", result.domains.len, result.cycles.len, result.approved, result.exceptions.len,
+    });
+    for (result.pairs) |pair| {
+        try out.print("  {s} -> {s} (imports={d})\n", .{ pair.from, pair.to, pair.count });
+    }
+    for (result.cycles) |cycle| {
+        try out.writeAll("Domain cycle\n");
+        for (cycle.witness) |pair| {
+            try out.print("  {s} -> {s} via {s} -> {s}\n", .{ pair.from, pair.to, pair.example.source, pair.example.target });
+        }
+    }
+    for (result.violations) |v| {
+        try out.print("{s} {s} -> {s}\n", .{ @tagName(v.kind), v.source, v.target });
     }
 }

@@ -4,6 +4,13 @@ const std = @import("std");
 const metrics = @import("structure_metrics.zig");
 const A = std.mem.Allocator;
 pub const Source = struct { path: []const u8, text: []const u8, imports: ?[]const metrics.Import = null };
+/// One project-wide name binding. A null path declares an external module.
+pub const Module = struct { name: []const u8, path: ?[]const u8 };
+pub const Options = struct {
+    modules: []const Module = &.{},
+    strict_modules: bool = false,
+    include_inline_tests: bool = false,
+};
 pub const Problem = struct { line: usize, name: []const u8, reason: enum { expression, outside_root, outside_scan } };
 pub const Entry = struct {
     path: []const u8,
@@ -17,7 +24,9 @@ pub const Graph = struct {
     entries: []Entry,
     index: std.StringHashMap(usize),
     cycles: []const []const []const u8,
+    unmapped: []const Unmapped = &.{},
 };
+pub const Unmapped = struct { source: []const u8, name: []const u8 };
 
 fn addUnique(a: A, list: *std.ArrayList([]const u8), value: []const u8) !void {
     for (list.items) |prior| if (std.mem.eql(u8, prior, value)) return;
@@ -27,24 +36,42 @@ fn less(_: void, x: []const u8, y: []const u8) bool {
     return std.mem.lessThan(u8, x, y);
 }
 pub fn inspect(a: A, sources: []const Source) !Graph {
+    return inspectWithOptions(a, sources, .{});
+}
+
+pub fn inspectWithOptions(a: A, sources: []const Source, options: Options) !Graph {
     var index: std.StringHashMap(usize) = .init(a);
     for (sources, 0..) |s, i| {
         const slot = try index.getOrPut(s.path);
         if (slot.found_existing) return error.DuplicateSource;
         slot.value_ptr.* = i;
     }
+    var bindings = std.StringHashMap(?usize).init(a);
+    defer bindings.deinit();
+    for (options.modules) |binding| {
+        if (binding.name.len == 0 or std.mem.endsWith(u8, binding.name, ".zig")) return error.InvalidModuleName;
+        const slot = try bindings.getOrPut(binding.name);
+        if (slot.found_existing) return error.DuplicateModule;
+        slot.value_ptr.* = if (binding.path) |path| index.get(path) orelse return error.MissingModuleTarget else null;
+    }
     const entries = try a.alloc(Entry, sources.len);
+    var unmapped: std.ArrayList(Unmapped) = .empty;
     for (sources, 0..) |s, i| {
         const parsed = s.imports orelse (try metrics.inspect(a, try a.dupeSentinel(u8, s.text, 0))).imports;
         var dependencies: std.ArrayList([]const u8) = .empty;
         var modules: std.ArrayList([]const u8) = .empty;
         var unresolved: std.ArrayList(Problem) = .empty;
         for (parsed) |imp| {
-            // Inline test dependencies do not inflate production context.
-            if (imp.test_only and !metrics.isTestFile(s.path)) continue;
+            if (imp.test_only and !options.include_inline_tests and !metrics.isTestFile(s.path)) continue;
             switch (imp.kind) {
                 .dynamic => try unresolved.append(a, .{ .line = imp.line, .name = imp.name, .reason = .expression }),
-                .module => try addUnique(a, &modules, imp.name),
+                .module => {
+                    // Preserve the spelling as evidence even when a file edge exists.
+                    try addUnique(a, &modules, imp.name);
+                    if (bindings.get(imp.name)) |target| {
+                        if (target) |j| try addUnique(a, &dependencies, sources[j].path);
+                    } else if (options.strict_modules) return error.UnmappedModule;
+                },
                 .local => {
                     const absolute = try std.fs.path.resolve(a, &.{ "/repository", std.fs.path.dirname(s.path) orelse ".", imp.name });
                     if (!std.mem.startsWith(u8, absolute, "/repository/")) {
@@ -59,6 +86,9 @@ pub fn inspect(a: A, sources: []const Source) !Graph {
         }
         std.mem.sort([]const u8, dependencies.items, {}, less);
         std.mem.sort([]const u8, modules.items, {}, less);
+        for (modules.items) |name| {
+            if (!bindings.contains(name)) try unmapped.append(a, .{ .source = s.path, .name = name });
+        }
         entries[i] = .{ .path = s.path, .dependencies = try dependencies.toOwnedSlice(a), .modules = try modules.toOwnedSlice(a), .unresolved = try unresolved.toOwnedSlice(a) };
     }
     for (entries) |entry| {
@@ -67,13 +97,14 @@ pub fn inspect(a: A, sources: []const Source) !Graph {
             entries[i].dependents += 1;
         };
     }
-    var graph = Graph{ .entries = entries, .index = index, .cycles = &.{} };
+    var graph = Graph{ .entries = entries, .index = index, .cycles = &.{}, .unmapped = unmapped.items };
     graph.cycles = try findCycles(a, &graph);
     return graph;
 }
 
-// Iterative Kosaraju traversal avoids recursion on long import chains.
-fn findCycles(a: A, graph: *Graph) ![]const []const []const u8 {
+/// Iterative Kosaraju traversal shared by file and domain graphs. Each fresh
+/// entry must have a null cycle and be indexed by its unique path.
+pub fn findCycles(a: A, graph: *Graph) ![]const []const []const u8 {
     const n = graph.entries.len;
     const visited = try a.alloc(bool, n);
     defer a.free(visited);

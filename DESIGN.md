@@ -11,8 +11,8 @@ bytes include comments and physical formatting inside the declaration span;
 decisions, switch arms and nesting remain separate signals. Nested functions/test
 helpers have their own owners. Import decoding ignores string/comment decoys,
 distinguishes literal named modules from file imports and retains unresolved
-expressions, missing scanned targets and root escapes. Named build modules are
-reported, not resolved or guessed. `_test.zig` and `/testing.zig` are the existing
+expressions, missing scanned targets and root escapes. By default named modules
+are reported without resolution. `_test.zig` and `/testing.zig` are the existing
 test-file convention; inline test scopes are recognized through the AST.
 
 `analyze` allocates a stable arena owner from the caller's allocator. Source and
@@ -34,6 +34,26 @@ chain prefix. Inline-test edges do not inflate production dependencies, and
 intermediate test files are not followed. Worst-case transitive checking visits
 the graph for every selected origin; scope rules to the desired owners. SCC
 discovery is also iterative, including long chains and self-cycles.
+
+The optional import configuration resolves module names to scanned paths
+before file cycles and boundaries run. A single map applies to all sources.
+Use separate scans for incompatible build variants. The optional test-body
+switch includes inline imports in that graph. It leaves test-file classification
+and intermediate traversal rules unchanged.
+
+Architecture checks group resolved edges by their owners. Each domain has one
+root. The nearest matching ancestor wins. Internal edges disappear from the
+projection. Distinct file pairs in each direction contribute to a count and
+the lexicographically first example. Iterative SCC discovery followed by
+breadth-first search supplies a shortest loop through the first domain of each
+cyclic group. The files that enter and leave a domain may differ, even in an
+acyclic file graph. One loop need not visit every member.
+
+Permissions cover exact direct crossings, independently of transitive denials.
+Enabling permissions requires the scan to classify all imports, including
+externals. Unknown names become violations unless strict admission already
+rejected them. Empty domains may remain in a policy as files move or disappear.
+The report owns its domain names, permission paths and exception reasons.
 
 The CLI uses selective directory traversal, skips dependency/build/vendor trees
 and symlinks, sorts paths before analysis and enforces explicit source limits.
