@@ -2,8 +2,8 @@
 
 The library owns syntax evidence and a graph of literal source-relative imports.
 Consumers own file selection, generated/test classification, architecture rules,
-failure policy and presentation. IO is confined to the CLI. The compiler's public
-AST/tokenizer APIs are used at the pinned Zig 0.17.0 version; other compiler
+failure policy and presentation. IO is confined to the CLI. The library uses
+the public AST and tokenizer APIs in the pinned Zig 0.17.1 compiler. Other compiler
 versions and platforms need separate qualification.
 
 The extracted algorithms retain their original measurements and tests. Function

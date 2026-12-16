@@ -1,6 +1,6 @@
 # zig-source-audit
 
-Zig 0.17.0 source metrics, import graphs and configurable architecture checks.
+Zig 0.17.1 source metrics, import graphs and configurable architecture checks.
 One independent `source_audit` library and a `zig-source-audit` CLI, using only
 the Zig standard library. Initial qualified host: Linux x86_64.
 

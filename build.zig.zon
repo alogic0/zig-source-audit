@@ -2,7 +2,7 @@
     .name = .source_audit,
     .version = "0.2.0",
     .fingerprint = 0x0b10244658fba515,
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{},
     .paths = .{
         "build.zig",                   "build.zig.zon",          ".zigversion",   "src",       "tests/package/build.zig",
